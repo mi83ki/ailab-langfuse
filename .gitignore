@@ -1,0 +1,6 @@
+# 秘密値を含む実際の設定（.env.example だけをコミットする）
+.env
+compose/.env
+
+# テスト用に取得する bats-core
+.cache/
