@@ -263,5 +263,7 @@ services:
     volumes:
       - ${LANGFUSE_BACKUP_DIR:?}:/backups
       - ${LANGFUSE_DATA_DIR:?}:/data:ro
-      - ./.env:/config/.env:ro
+      # .env はファイル単体ではなくディレクトリごとマウントする。upgrade.sh は .env を置き換えて更新するため、
+      # ファイル単体のマウントだとコンテナからは古い内容が見え続ける
+      - ./:/config:ro
     logging: *logging

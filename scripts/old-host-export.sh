@@ -115,8 +115,18 @@ record_versions() {
     echo "## ClickHouse"
     compose exec -T clickhouse clickhouse-client --user "${ch_user}" --password "${ch_password}" --query "SELECT version()" || echo "取得失敗"
     echo
+    echo "## ClickHouse の件数（復元後の照合用）"
+    compose exec -T clickhouse clickhouse-client --user "${ch_user}" --password "${ch_password}" --query \
+      "SELECT 'traces', count() FROM traces UNION ALL SELECT 'observations', count() FROM observations UNION ALL SELECT 'scores', count() FROM scores" \
+      || echo "取得失敗"
+    echo
     echo "## PostgreSQL"
     compose exec -T postgres psql -U "${pg_user}" -d "${pg_db}" -tAc "SELECT version()" || echo "取得失敗"
+    echo
+    echo "## PostgreSQL の件数（復元後の照合用）"
+    compose exec -T postgres psql -U "${pg_user}" -d "${pg_db}" -tAc \
+      "SELECT 'users', count(*) FROM users UNION ALL SELECT 'projects', count(*) FROM projects UNION ALL SELECT 'api_keys', count(*) FROM api_keys" \
+      || echo "取得失敗"
     echo
     echo "## ボリューム"
     printf '%s\n' "${volumes[@]}"
