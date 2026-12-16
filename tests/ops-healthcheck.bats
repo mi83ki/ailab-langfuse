@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2016 # スタブの本体は、スタブを実行するときに展開する
 # ops コンテナの監視（ops/bin/healthcheck.sh）のテスト。
 
 load helpers

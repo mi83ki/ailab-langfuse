@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2016 # スタブの本体は、スタブを実行するときに展開する
 # ops コンテナの日次バックアップ（ops/bin/backup.sh と ops/bin/lib.sh）のテスト。
 
 load helpers

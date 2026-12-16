@@ -45,6 +45,7 @@ stub_calls() {
 # "docker run" では、-v ホスト:コンテナ のマウント先を指す引数があれば、
 # 対応するホスト側のファイルを作る（tar の出力を模擬する）。
 docker_stub() {
+  # shellcheck disable=SC2016 # スタブの本体はスタブ実行時に展開する
   stub docker '
 args="$*"
 if [[ -n "${DOCKER_FAIL_PATTERN:-}" && "$args" == *${DOCKER_FAIL_PATTERN}* ]]; then
