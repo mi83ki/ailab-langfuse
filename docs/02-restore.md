@@ -25,8 +25,9 @@ sudo git clone https://github.com/mi83ki/ailab-langfuse.git /opt/langfuse
 sudo chown -R "$USER": /opt/langfuse
 
 sudo install -d -m 0755 /srv/langfuse
-# ClickHouse（グループ 101）がバックアップを読み書きできるようにする
-sudo install -d -m 0750 -g 101 /srv/langfuse-backup
+# 所有者は管理ユーザー（upgrade.sh がアップグレード前バックアップを作る）、
+# グループは ClickHouse（101。日次バックアップを書き込み、RESTORE で読む）
+sudo install -d -m 0750 -o "$USER" -g 101 /srv/langfuse-backup
 ```
 
 データ用のディスクが別にある場合は、そのディスクを `/srv` にマウントしてから作る。
