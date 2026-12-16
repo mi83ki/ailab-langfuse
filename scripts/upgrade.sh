@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 新ホストで Langfuse（または ClickHouse）のバージョンを上げる。
+# 新ホストで Langfuse・ClickHouse・PostgreSQL のいずれか1つのバージョンを上げる。
 #
 # 手順: 事前確認 → 停止 → アップグレード前バックアップ（データディレクトリの tar と .env）
 #       → .env のバージョンを更新 → pull → 起動
@@ -18,13 +18,15 @@ readonly V3_INCOMPATIBLE_FROM="4.83.0"
 
 usage() {
   cat <<'EOF'
-使い方: upgrade.sh (--to VERSION | --clickhouse-image IMAGE) [オプション]
+使い方: upgrade.sh (--to VERSION | --clickhouse-image IMAGE | --postgres-image IMAGE) [オプション]
 
 アップグレード前バックアップを取ってから、バージョンを上げて起動する。
 
-どちらか一方を指定:
+どれか1つを指定:
   --to VERSION              Langfuse のバージョン（例: 4.82.0）。.env の LANGFUSE_VERSION を更新する
   --clickhouse-image IMAGE  ClickHouse のイメージ（例: docker.io/clickhouse/clickhouse-server:26.3.62.3）
+  --postgres-image IMAGE    PostgreSQL のイメージ（例: docker.io/library/postgres:17.12-trixie）。
+                            動いているものと同じメジャーバージョンのイメージに限る
 
 オプション:
   --compose-dir DIR         compose ディレクトリ（既定: このリポジトリの compose/）
@@ -39,6 +41,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compose_dir="${repo_root}/compose"
 to_version=""
 clickhouse_image=""
+postgres_image=""
 allow_v3_incompatible=0
 DRY_RUN=0
 
@@ -47,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --compose-dir) compose_dir="${2:-}"; shift 2 ;;
     --to) to_version="${2#v}"; shift 2 ;;
     --clickhouse-image) clickhouse_image="${2:-}"; shift 2 ;;
+    --postgres-image) postgres_image="${2:-}"; shift 2 ;;
     --allow-v3-incompatible) allow_v3_incompatible=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -55,9 +59,13 @@ while [[ $# -gt 0 ]]; do
 done
 export DRY_RUN
 
-if [[ -z "${to_version}" && -z "${clickhouse_image}" ]] || [[ -n "${to_version}" && -n "${clickhouse_image}" ]]; then
+targets=0
+for target in "${to_version}" "${clickhouse_image}" "${postgres_image}"; do
+  [[ -n "${target}" ]] && targets=$((targets + 1))
+done
+if [[ "${targets}" -ne 1 ]]; then
   usage >&2
-  die "--to か --clickhouse-image のどちらか一方を指定してください" 2
+  die "--to、--clickhouse-image、--postgres-image のどれか1つを指定してください" 2
 fi
 
 env_file="${compose_dir}/.env"
@@ -112,6 +120,23 @@ if [[ -n "${to_version}" ]]; then
     die "${current_version} -> ${to_version} は ${V3_INCOMPATIBLE_FROM} の境界を越えます。越えると v3 へ戻すには PostgreSQL を 4.82.0 以前のバックアップから戻す必要があります。同意する場合は --allow-v3-incompatible を付けてください"
   fi
   backup_name="$(utc_stamp)_${current_version}_to_${to_version}"
+elif [[ -n "${postgres_image}" ]]; then
+  # イメージの差し替えで済むのは同じメジャーバージョンの中だけ。メジャーが変わるとデータの形式が変わる。
+  log_info "PostgreSQL の事前確認: メジャーバージョン"
+  server_num="$(compose exec -T postgres psql -U "${pg_user}" -d "${pg_db}" -tAc "SHOW server_version_num" | tr -d '[:space:]')"
+  [[ "${server_num}" =~ ^[0-9]+$ ]] || die "動いている PostgreSQL のバージョンを取得できません（起動していますか）"
+  current_major=$((server_num / 10000))
+  image_version="$(docker run --rm --entrypoint postgres "${postgres_image}" --version)" \
+    || die "イメージから PostgreSQL のバージョンを取得できません: ${postgres_image}"
+  if [[ "${image_version}" =~ PostgreSQL\)\ ([0-9]+) ]]; then
+    target_major="${BASH_REMATCH[1]}"
+  else
+    die "イメージの PostgreSQL のバージョンを読み取れません: ${image_version}"
+  fi
+  if [[ "${target_major}" != "${current_major}" ]]; then
+    die "メジャーバージョンが変わります（${current_major} -> ${target_major}）。イメージの差し替えでは上げられません。docs/05-operations.md の「バージョンを更新する」を参照してください"
+  fi
+  backup_name="$(utc_stamp)_postgres_to_${postgres_image##*[:@]}"
 else
   backup_name="$(utc_stamp)_clickhouse_to_${clickhouse_image##*:}"
 fi
@@ -147,6 +172,9 @@ fi
 if [[ -n "${to_version}" ]]; then
   log_info "LANGFUSE_VERSION: ${current_version} -> ${to_version}"
   run_cmd env_set "${env_file}" LANGFUSE_VERSION "${to_version}"
+elif [[ -n "${postgres_image}" ]]; then
+  log_info "POSTGRES_IMAGE: $(env_or POSTGRES_IMAGE '(未設定)') -> ${postgres_image}"
+  run_cmd env_set "${env_file}" POSTGRES_IMAGE "${postgres_image}"
 else
   log_info "CLICKHOUSE_IMAGE: $(env_or CLICKHOUSE_IMAGE '(未設定)') -> ${clickhouse_image}"
   run_cmd env_set "${env_file}" CLICKHOUSE_IMAGE "${clickhouse_image}"
@@ -154,6 +182,18 @@ fi
 
 run_cmd compose pull
 run_cmd compose up -d --wait --wait-timeout 900
+
+# イメージの OS（glibc）が変わると、照合順序の版がずれて索引の並びが合わなくなることがある。
+if [[ -n "${postgres_image}" && "${DRY_RUN}" != "1" ]]; then
+  mismatched="$(compose exec -T postgres psql -U "${pg_user}" -d "${pg_db}" -tAc \
+    "SELECT count(*) FROM pg_database WHERE datallowconn AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)" \
+    | tr -d '[:space:]')" || mismatched="?"
+  if [[ "${mismatched}" != "0" ]]; then
+    log_warn "照合順序の版がずれたデータベースがあります（${mismatched} 件）。Langfuse を止めてから、該当するデータベースごとに次を実行してください:"
+    log_warn "  REINDEX DATABASE <名前>; ALTER DATABASE <名前> REFRESH COLLATION VERSION;"
+    log_warn "詳しくは docs/04-upgrade.md の「PostgreSQL を固定タグにする」を参照してください"
+  fi
+fi
 
 log_info "完了。docs/04-upgrade.md の確認項目で動作を確かめてください"
 log_info "アップグレード前バックアップは自動では消えません: ${target_dir}"

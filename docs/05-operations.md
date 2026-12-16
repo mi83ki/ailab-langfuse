@@ -104,7 +104,8 @@ docker compose up -d --wait
 
 4. compose の内容が変わった場合は、`docker compose up -d --wait` で反映する
 
-Langfuse と ClickHouse 以外（PostgreSQL のマイナーバージョン、Valkey、SeaweedFS）を上げるときは、
+PostgreSQL のマイナーバージョン（17.12 → 17.13 など）は、`upgrade.sh --postgres-image <新しいイメージ>` で上げる。
+Langfuse・ClickHouse・PostgreSQL 以外（Valkey、SeaweedFS）を上げるときは、
 止めてからデータディレクトリの tar を取り、`.env` の該当するイメージを書き換えて起動する。
 
 ```bash
@@ -181,7 +182,7 @@ claude mcp add --transport http langfuse http://langfuse.example.lan:3000/api/pu
 
 ## events_only への切り替え
 
-利用者全員の SDK が Python 4.7.0 以上（JS/TS は 5.4.0 以上）になり、過去データの移し替え（[04 の段階 5](04-upgrade.md#段階-5-過去データを移し替えるbackfill)）が
+利用者全員の SDK が Python 4.7.0 以上（JS/TS は 5.4.0 以上）になり、過去データの移し替え（[04 の段階 6](04-upgrade.md#段階-6-過去データを移し替えるbackfill)）が
 完了したら、dual をやめて v4 の既定のモードにする。**Langfuse v5 では dual が廃止される予定なので、v5 へ上げる前に必ず行う。**
 
 1. アップグレード前バックアップと同じ方法で、データディレクトリの tar を取る（上の「バージョンを更新する」を参照）

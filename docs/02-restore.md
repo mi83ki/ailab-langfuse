@@ -67,6 +67,10 @@ CLICKHOUSE_IMAGE=docker.io/clickhouse/clickhouse-server@sha256:...   # 旧ホス
 POSTGRES_IMAGE=docker.io/library/postgres@sha256:...                 # 旧ホストの postgres の digest
 ```
 
+PostgreSQL と ClickHouse を `.env.example` の固定タグにするのは、部品置き換えの後に行う（[04](04-upgrade.md) の段階 1・2）。
+PostgreSQL は、メジャーバージョンが違うイメージでは古いデータを読めない。`versions.txt` の「PostgreSQL」の版を見て、
+そのメジャーバージョンを記録しておく（通常は 17）。
+
 さらに、`.env` の末尾にある「移設してから部品置き換えを終えるまでの間だけ使う」節の行頭の `# ` を外し、
 `LEGACY_MINIO_IMAGE` と `LEGACY_REDIS_IMAGE` に、旧ホストの minio と redis の digest を設定する。
 

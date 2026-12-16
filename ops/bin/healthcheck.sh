@@ -31,7 +31,8 @@ check_http() {
 }
 
 check_http langfuse-web "${LANGFUSE_WEB_URL}/api/public/health"
-check_http langfuse-worker "${LANGFUSE_WORKER_URL}/api/health"
+# v4 の dual 書き込みでは、伝搬ジョブが止まっていても worker 自体は応答する。それも異常として扱う。
+check_http langfuse-worker "${LANGFUSE_WORKER_URL}/api/health?failIfEventPropagationStuck=true"
 check_http clickhouse "${CLICKHOUSE_URL}/ping"
 check_http s3 "${S3_HEALTH_URL}"
 

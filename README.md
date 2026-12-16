@@ -47,7 +47,7 @@
 | [01. 旧ホストからの退避](docs/01-evacuate-old-host.md) | 旧ホスト | 記録 → 停止 → 退避データの作成 → 退避ホストへ送る |
 | [02. 復元](docs/02-restore.md) | 退避ホスト → 新ホスト | v3.188.0 のまま復元する（リストア試験・通し試験・移設） |
 | [03. 部品置き換え](docs/03-replace-components.md) | 退避ホスト → 新ホスト | Redis → Valkey、MinIO → SeaweedFS |
-| [04. アップグレード](docs/04-upgrade.md) | 退避ホスト → 新ホスト | ClickHouse → v3.227.1 → v4.82.0 → v4.99.0 |
+| [04. アップグレード](docs/04-upgrade.md) | 退避ホスト → 新ホスト | PostgreSQL の固定 → ClickHouse → v3.227.1 → v4.82.0 → v4.99.0 |
 | [05. 本番運用](docs/05-operations.md) | 新ホスト | バックアップと復元、監視、更新、ユーザー管理、MCP |
 
 退避ホストで 02〜04 を通しで試し（通し試験）、合格してから旧ホストの Windows を消して、新ホストで 02〜04 を実行します。
@@ -70,7 +70,7 @@ docker compose exec ops /opt/ops/bin/backup.sh   # 日次バックアップを�
 | `scripts/old-host-export.sh` | 旧ホストで退避データを作り、退避ホストへ送る |
 | `scripts/restore-volumes.sh` | 退避データを検証してデータディレクトリへ展開する |
 | `scripts/replace-components.sh` | 部品置き換え（キューの確認、オブジェクトのコピーと照合） |
-| `scripts/upgrade.sh` | 事前確認とアップグレード前バックアップをしてから、バージョンを上げる |
+| `scripts/upgrade.sh` | 事前確認とアップグレード前バックアップをしてから、Langfuse・ClickHouse・PostgreSQL のどれかを上げる |
 | `scripts/status.sh` | 状態をまとめて表示する |
 | `ops/bin/*.sh` | ops コンテナの中で動く日次バックアップ・監視・常駐処理 |
 
