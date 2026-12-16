@@ -41,6 +41,8 @@ stub_calls() {
 #   DOCKER_PSQL_OUTPUT        : "compose exec ... psql" の出力
 #   DOCKER_CH_VERSION         : "compose exec ... clickhouse-client" の出力
 #   DOCKER_REDIS_OUTPUT       : "compose exec ... redis-cli" の出力
+#   DOCKER_PG_SERVER_VERSION_NUM : "compose exec ... psql" で server_version_num を問い合わせたときの出力（既定 170004）
+#   DOCKER_PG_IMAGE_VERSION   : "docker run ... --version" の出力（イメージに入っている PostgreSQL の版）
 #   DOCKER_FAIL_PATTERN       : 引数がこのパターンに一致したら終了コード1を返す
 # "docker run" では、-v ホスト:コンテナ のマウント先を指す引数があれば、
 # 対応するホスト側のファイルを作る（tar の出力を模擬する）。
@@ -53,6 +55,8 @@ if [[ -n "${DOCKER_FAIL_PATTERN:-}" && "$args" == *${DOCKER_FAIL_PATTERN}* ]]; t
 fi
 case "$args" in
   "volume ls"*) printf "%s\n" "${DOCKER_VOLUMES:-}" ;;
+  *"exec"*"psql"*"server_version_num"*) printf "%s\n" "${DOCKER_PG_SERVER_VERSION_NUM:-170004}" ;;
+  "run "*"--version"*) printf "%s\n" "${DOCKER_PG_IMAGE_VERSION:-postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)}" ;;
   *"exec"*"psql"*) printf "%s\n" "${DOCKER_PSQL_OUTPUT:-0}" ;;
   *"exec"*"pg_dump"*) printf "PGDUMP\n" ;;
   *"exec"*"clickhouse-client"*) printf "%s\n" "${DOCKER_CH_VERSION:-26.3.62.3}" ;;

@@ -54,6 +54,12 @@ teardown() {
   grep -q 's3:9000/healthz' "${STUB_LOG}"
 }
 
+@test "worker は v4 の伝搬ジョブの詰まりも異常として確認する" {
+  # dual 書き込みの伝搬が止まったときに worker を異常と判定させる問い合わせを付けていることを確かめる。
+  run "${SCRIPT}"
+  grep -q 'langfuse-worker:3030/api/health?failIfEventPropagationStuck=true' "${STUB_LOG}"
+}
+
 @test "サービスが応答しなければ失敗し、どれが異常かを出力する" {
   # 異常のあったサービス名が出力に含まれることを確かめる。
   export CURL_FAIL_PATTERN="langfuse-web"

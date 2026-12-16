@@ -137,3 +137,40 @@ env_value() {
   [ "$(stub_calls 'compose.* pull')" -eq 0 ]
   [ "$(stub_calls 'compose.* up -d')" -eq 1 ]
 }
+
+@test "--postgres-image では同じメジャーバージョンのイメージに切り替え、事前にバックアップを取る" {
+  # 移設時の旧ホストのイメージから固定タグへ切り替えるとき、Langfuse のバージョンは変えずにバックアップを残すことを確かめる。
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --postgres-image docker.io/library/postgres:17.12-trixie
+  [ "$status" -eq 0 ]
+  [ "$(env_value POSTGRES_IMAGE)" = "docker.io/library/postgres:17.12-trixie" ]
+  [ "$(env_value LANGFUSE_VERSION)" = "3.227.1" ]
+  dir="$(find "${BACKUP}/pre-upgrade" -mindepth 1 -maxdepth 1 -type d -name '*postgres*')"
+  [ -n "$dir" ]
+  [ -f "${dir}/data.tar" ]
+  [ "$(stub_calls 'compose.* up -d')" -eq 1 ]
+}
+
+@test "--postgres-image でメジャーバージョンが変わるイメージは拒否する" {
+  # データの形式が変わるメジャーアップグレードを、イメージの差し替えだけで行わないことを確かめる。
+  export DOCKER_PG_SERVER_VERSION_NUM=160004
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --postgres-image docker.io/library/postgres:17.12-trixie
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"メジャー"* ]]
+  [ "$(stub_calls 'compose.* stop')" -eq 0 ]
+  [ -z "$(env_value POSTGRES_IMAGE)" ]
+}
+
+@test "--postgres-image で切り替えた後、照合順序のずれがあれば対処方法を警告する" {
+  # OS の glibc が変わって照合順序の版がずれたデータベースを知らせることを確かめる。
+  export DOCKER_PSQL_OUTPUT=1
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --postgres-image docker.io/library/postgres:17.12-trixie
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"REFRESH COLLATION VERSION"* ]]
+}
+
+@test "--to と --postgres-image は同時に指定できない" {
+  # 一度に1つの部品だけを上げることを確かめる。
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0 --postgres-image docker.io/library/postgres:17.12-trixie
+  [ "$status" -eq 2 ]
+  [ "$(stub_calls 'docker')" -eq 0 ]
+}
