@@ -1,0 +1,267 @@
+# Langfuse オンプレミス本番構成（単一ホスト）
+#
+# 公式 docker-compose.yml（v4.99.0）をもとに、次の点を変えている。
+#   - イメージのバージョンはすべて .env で固定する（浮動タグを使わない）
+#   - データは名前付きボリュームではなく、LANGFUSE_DATA_DIR への bind mount
+#   - Redis の代わりに Valkey、MinIO の代わりに SeaweedFS（docs/adr/0002）
+#   - LAN に公開するのは web（3000）と S3（9090）だけ。他はホストにも公開しない
+#   - v4 の書き込みモードなど、公式 compose が渡していない環境変数を渡す（docs/adr/0003）
+#   - 日次バックアップと監視を行う ops コンテナを追加する
+#   - ai-gateway は使わないので含めない
+#
+# 使い方は README.md と docs/ を参照。設定値はすべて .env に書く（.env.example をコピー）。
+
+name: langfuse
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: ${NEXTAUTH_URL:?NEXTAUTH_URL を設定してください}
+  DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+  SALT: ${SALT:?SALT を設定してください}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY を設定してください}
+  TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
+  LANGFUSE_LOG_LEVEL: ${LANGFUSE_LOG_LEVEL:-info}
+  # ClickHouse（単一ノード）
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:?}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  # S3（SeaweedFS。部品置き換え前は .env の S3_INTERNAL_ENDPOINT で旧 MinIO を指す）
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${S3_BUCKET:-langfuse}
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?}
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: ${S3_INTERNAL_ENDPOINT:-http://seaweedfs:9000}
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: ${S3_BUCKET:-langfuse}
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?}
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${S3_INTERNAL_ENDPOINT:-http://seaweedfs:9000}
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_S3_BATCH_EXPORT_ENABLED: "false"
+  LANGFUSE_S3_DELETE_OBJECTS_CHECKSUM_ALGORITHM: ${LANGFUSE_S3_DELETE_OBJECTS_CHECKSUM_ALGORITHM:-}
+  # Valkey（部品置き換え前は .env の REDIS_HOST で旧 Redis を指す）
+  REDIS_HOST: ${REDIS_HOST:-valkey}
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${REDIS_AUTH:?}
+  # v4 の書き込みモード（v3 では無視される）。docs/adr/0003 を参照
+  LANGFUSE_MIGRATION_V4_WRITE_MODE: ${LANGFUSE_MIGRATION_V4_WRITE_MODE:-dual}
+  LANGFUSE_MIGRATION_V4_NATIVE_OTEL_BEHAVIOUR: ${LANGFUSE_MIGRATION_V4_NATIVE_OTEL_BEHAVIOUR:-dual_write}
+  LANGFUSE_MIGRATION_V4_ALLOW_PREVIEW_OPT_IN: ${LANGFUSE_MIGRATION_V4_ALLOW_PREVIEW_OPT_IN:-true}
+  LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL: ${LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL:-false}
+  LANGFUSE_BACKGROUND_MIGRATION_V4_DROP_PID_TID_SORTING_TABLES: ${LANGFUSE_BACKGROUND_MIGRATION_V4_DROP_PID_TID_SORTING_TABLES:-true}
+
+x-langfuse-depends-on: &langfuse-depends-on
+  postgres:
+    condition: service_healthy
+  clickhouse:
+    condition: service_healthy
+  valkey:
+    condition: service_healthy
+  seaweedfs:
+    condition: service_healthy
+  s3-init:
+    condition: service_completed_successfully
+
+services:
+  langfuse-worker:
+    image: docker.io/langfuse/langfuse-worker:${LANGFUSE_VERSION:?LANGFUSE_VERSION を設定してください}
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    environment:
+      <<: *langfuse-env
+    healthcheck:
+      # v4.55 以降のイメージには curl がないため wget を使う。
+      # dual 書き込みの伝搬ジョブが止まったときも unhealthy にする（v3 ではこの引数は無視される）
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:3030/api/health?failIfEventPropagationStuck=true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+    logging: *logging
+
+  langfuse-web:
+    image: docker.io/langfuse/langfuse:${LANGFUSE_VERSION:?LANGFUSE_VERSION を設定してください}
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    ports:
+      - ${LANGFUSE_BIND_ADDRESS:-0.0.0.0}:${LANGFUSE_WEB_PORT:-3000}:3000
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET を設定してください}
+      # ブラウザと SDK が画像を直接やり取りする S3 の公開 URL（クライアントが接続する名前と一致させる）
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${S3_PUBLIC_ENDPOINT:?S3_PUBLIC_ENDPOINT を設定してください}
+      # web 自身が S3 に接続するときの内部 URL（v4 で追加。v3 では無視され、公開 URL を使う）
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: ${S3_INTERNAL_ENDPOINT:-http://seaweedfs:9000}
+      # 認証（メールアドレスとパスワードのみ。docs/05-operations.md のユーザー追加手順を参照）
+      AUTH_DISABLE_SIGNUP: ${AUTH_DISABLE_SIGNUP:-true}
+      AUTH_SESSION_MAX_AGE: ${AUTH_SESSION_MAX_AGE:-43200}
+      # MCP サーバー（/api/public/mcp）に接続するときのホスト名・IP（NEXTAUTH_URL のホスト以外）
+      LANGFUSE_MCP_ALLOWED_HOSTS: ${LANGFUSE_MCP_ALLOWED_HOSTS:-}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/public/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+    logging: *logging
+
+  clickhouse:
+    image: ${CLICKHOUSE_IMAGE:?CLICKHOUSE_IMAGE を設定してください}
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
+      TZ: UTC
+    volumes:
+      - ${LANGFUSE_DATA_DIR:?}/clickhouse:/var/lib/clickhouse
+      - ${LANGFUSE_BACKUP_DIR:?}:/backups
+      - ./clickhouse/config.d/backup_disk.xml:/etc/clickhouse-server/config.d/backup_disk.xml:ro
+      - ./clickhouse/config.d/system_logs.xml:/etc/clickhouse-server/config.d/system_logs.xml:ro
+      - ./clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *logging
+
+  postgres:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE を設定してください}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      # PostgreSQL 18 以降のイメージはデータの場所が変わるので、メジャーバージョンを上げるときは注意
+      - ${LANGFUSE_DATA_DIR:?}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  valkey:
+    image: ${VALKEY_IMAGE:?VALKEY_IMAGE を設定してください}
+    restart: unless-stopped
+    command: >
+      valkey-server
+      --requirepass ${REDIS_AUTH:?}
+      --maxmemory-policy noeviction
+      --appendonly yes
+    environment:
+      REDIS_AUTH: ${REDIS_AUTH:?}
+    volumes:
+      - ${LANGFUSE_DATA_DIR:?}/valkey:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a \"$$REDIS_AUTH\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:?SEAWEEDFS_IMAGE を設定してください}
+    restart: unless-stopped
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+    # S3 の認証設定（IAM）を起動時に環境変数から作る（秘密値をファイルとしてリポジトリに置かないため）。
+    # master・volume・filer・S3 ゲートウェイを1つのプロセスで動かす（Langfuse 公式 Helm の allInOne と同じ）。
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        printf '{"identities":[{"name":"langfuse","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0 \
+          -master -master.volumeSizeLimitMB=1024 \
+          -volume -volume.max=0 \
+          -filer \
+          -s3 -s3.port=9000 -s3.config=/tmp/s3.json
+    ports:
+      - ${S3_BIND_ADDRESS:-0.0.0.0}:${S3_PUBLIC_PORT:-9090}:9000
+    volumes:
+      - ${LANGFUSE_DATA_DIR:?}/seaweedfs:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/healthz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    logging: *logging
+
+  # SeaweedFS にバケットを作る（すでにあれば何もしない）。
+  s3-init:
+    image: langfuse-ops:local
+    build: ../ops
+    restart: "no"
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment: &rclone-env
+      RCLONE_CONFIG_S3_TYPE: s3
+      RCLONE_CONFIG_S3_PROVIDER: SeaweedFS
+      RCLONE_CONFIG_S3_ENDPOINT: http://seaweedfs:9000
+      RCLONE_CONFIG_S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?}
+      RCLONE_CONFIG_S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?}
+      RCLONE_CONFIG_S3_FORCE_PATH_STYLE: "true"
+    command: ["rclone", "mkdir", "s3:${S3_BUCKET:-langfuse}"]
+    logging: *logging
+
+  # 日次バックアップと監視（ops/bin/ops-loop.sh）
+  ops:
+    image: langfuse-ops:local
+    build: ../ops
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      <<: *rclone-env
+      TZ: ${TZ:-Asia/Tokyo}
+      BACKUP_ROOT: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-3}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_S3_REMOTE: ${BACKUP_S3_REMOTE:-s3}
+      ENV_FILE: /config/.env
+      S3_BUCKET: ${S3_BUCKET:-langfuse}
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: ${POSTGRES_DB:?}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
+      S3_HEALTH_URL: ${S3_HEALTH_URL:-http://seaweedfs:9000/healthz}
+      DISK_PATHS: /data /backups
+      DISK_WARN_PERCENT: ${DISK_WARN_PERCENT:-80}
+      BACKUP_ALERT_HOURS: ${BACKUP_ALERT_HOURS:-30}
+      NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+      HOST_LABEL: ${HOST_LABEL:-langfuse}
+    volumes:
+      - ${LANGFUSE_BACKUP_DIR:?}:/backups
+      - ${LANGFUSE_DATA_DIR:?}:/data:ro
+      - ./.env:/config/.env:ro
+    logging: *logging

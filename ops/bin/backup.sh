@@ -18,6 +18,8 @@ ENV_FILE="${ENV_FILE:-/config/.env}"
 S3_BUCKET="${S3_BUCKET:-langfuse}"
 CLICKHOUSE_URL="${CLICKHOUSE_URL:-http://clickhouse:8123}"
 CLICKHOUSE_BACKUP_DISK="${CLICKHOUSE_BACKUP_DISK:-backups}"
+# ClickHouse コンテナのグループ ID。RESTORE のとき ClickHouse が clickhouse.zip を読めるようにする
+CLICKHOUSE_GID="${CLICKHOUSE_GID:-101}"
 
 daily_dir="${BACKUP_ROOT}/daily"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -42,6 +44,7 @@ install -d -m 0777 "${partial}"
 
 # PostgreSQL
 pg_dump -Fc -f "${partial}/postgres.dump"
+chmod 600 "${partial}/postgres.dump"
 
 # ClickHouse（ClickHouse 側から見たパスは、バックアップ用ディスクからの相対パス）
 printf 'user = "%s:%s"\n' "${CLICKHOUSE_USER:-clickhouse}" "${CLICKHOUSE_PASSWORD:-}" \
@@ -49,8 +52,8 @@ printf 'user = "%s:%s"\n' "${CLICKHOUSE_USER:-clickhouse}" "${CLICKHOUSE_PASSWOR
     --data-binary "BACKUP DATABASE default TO Disk('${CLICKHOUSE_BACKUP_DISK}', 'daily/${stamp}.partial/clickhouse.zip')" \
     "${CLICKHOUSE_URL}/" > /dev/null
 
-# S3（SeaweedFS）。リモート "s3" は環境変数 RCLONE_CONFIG_S3_* で設定する。
-rclone sync "s3:${S3_BUCKET}" "${partial}/s3" --stats-one-line --stats 0
+# S3。リモートは BACKUP_S3_REMOTE（既定 s3 = SeaweedFS）。部品置き換え前は legacy（旧 MinIO）。
+rclone sync "${BACKUP_S3_REMOTE:-s3}:${S3_BUCKET}" "${partial}/s3" --stats-one-line --stats 0
 
 # 設定
 if [[ -f "${ENV_FILE}" ]]; then
@@ -59,7 +62,11 @@ else
   ops_log warn env_missing "${ENV_FILE} がないため .env を保存しません"
 fi
 
+# 完了後は root と ClickHouse のグループだけが読めるようにする（.env と postgres.dump は root のみ）。
 chmod 0750 "${partial}"
+if [[ "${EUID}" -eq 0 ]]; then
+  chgrp "${CLICKHOUSE_GID}" "${partial}"
+fi
 (cd "${partial}" && sha256sum postgres.dump clickhouse.zip > SHA256SUMS)
 mv "${partial}" "${final}"
 trap - ERR

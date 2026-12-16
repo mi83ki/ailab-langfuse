@@ -1,0 +1,73 @@
+# 移設してから部品置き換えを終えるまでの間だけ使う上書きファイル（docs/02・03）。
+#
+# 旧ホストのデータは MinIO と Redis の形式なので、この期間は旧部品（legacy-minio、legacy-redis）で
+# Langfuse を動かす。SeaweedFS と Valkey も起動はするが、Langfuse からは使わない。
+# .env に次を書いて有効にする（docker compose が COMPOSE_FILE を読む）。
+#   COMPOSE_FILE=docker-compose.yml:migration/legacy-storage.override.yml
+#   S3_INTERNAL_ENDPOINT=http://legacy-minio:9000
+#   REDIS_HOST=legacy-redis
+#   BACKUP_S3_REMOTE=legacy
+#   S3_HEALTH_URL=http://legacy-minio:9000/minio/health/live
+# 部品置き換えが終わったら、上の5行を .env から消し、このファイルと legacy-* のデータを削除する。
+
+services:
+  legacy-minio:
+    image: ${LEGACY_MINIO_IMAGE:?LEGACY_MINIO_IMAGE に旧ホストの MinIO イメージ（digest 付き）を設定してください}
+    restart: unless-stopped
+    entrypoint: sh
+    command: -c 'mkdir -p /data/${S3_BUCKET:-langfuse} && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?}
+    ports:
+      - ${S3_BIND_ADDRESS:-0.0.0.0}:${S3_PUBLIC_PORT:-9090}:9000
+    volumes:
+      - ${LANGFUSE_DATA_DIR:?}/minio:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  legacy-redis:
+    image: ${LEGACY_REDIS_IMAGE:?LEGACY_REDIS_IMAGE に旧ホストの Redis イメージを設定してください}
+    restart: unless-stopped
+    command: >
+      --requirepass ${REDIS_AUTH:?}
+      --maxmemory-policy noeviction
+    volumes:
+      - ${LANGFUSE_DATA_DIR:?}/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # この期間は S3 の公開ポートを旧 MinIO が使うので、SeaweedFS は公開しない。
+  seaweedfs:
+    ports: !reset []
+
+  langfuse-worker:
+    depends_on:
+      legacy-minio:
+        condition: service_healthy
+      legacy-redis:
+        condition: service_healthy
+
+  langfuse-web:
+    depends_on:
+      legacy-minio:
+        condition: service_healthy
+      legacy-redis:
+        condition: service_healthy
+
+  # 部品置き換えで使う rclone のリモート "legacy"（旧 MinIO）
+  ops:
+    environment:
+      RCLONE_CONFIG_LEGACY_TYPE: s3
+      RCLONE_CONFIG_LEGACY_PROVIDER: Minio
+      RCLONE_CONFIG_LEGACY_ENDPOINT: http://legacy-minio:9000
+      RCLONE_CONFIG_LEGACY_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?}
+      RCLONE_CONFIG_LEGACY_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?}
+      RCLONE_CONFIG_LEGACY_FORCE_PATH_STYLE: "true"

@@ -1,0 +1,9 @@
+<!-- ClickHouse 自身のログはファイルではなく標準出力に出し、Docker のログローテーションに任せる。 -->
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>1</console>
+    <log remove="remove"/>
+    <errorlog remove="remove"/>
+  </logger>
+</clickhouse>
