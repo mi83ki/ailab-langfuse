@@ -83,18 +83,80 @@ env_value() {
   [ "$(env_value LANGFUSE_VERSION)" = "4.99.0" ]
 }
 
-@test "停止 → アップグレード前バックアップ → .env 更新 → pull → 起動 の順に進む" {
-  # バックアップを取り終えてから新しいバージョンを起動する順序を確かめる。
+@test "pull → 停止 → アップグレード前バックアップ → .env 更新 → 起動 の順に進む" {
+  # 新しいイメージを取得し終えてから止め、バックアップを取り終えてから新しいバージョンを起動する順序を確かめる。
   run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
   [ "$status" -eq 0 ]
+  pull_line="$(grep -n 'compose.* pull' "${STUB_LOG}" | head -1 | cut -d: -f1)"
   stop_line="$(grep -n 'compose.* stop' "${STUB_LOG}" | head -1 | cut -d: -f1)"
   tar_line="$(grep -n 'docker run' "${STUB_LOG}" | head -1 | cut -d: -f1)"
-  pull_line="$(grep -n 'compose.* pull' "${STUB_LOG}" | head -1 | cut -d: -f1)"
   up_line="$(grep -n 'compose.* up -d' "${STUB_LOG}" | head -1 | cut -d: -f1)"
+  [ "$pull_line" -lt "$stop_line" ]
   [ "$stop_line" -lt "$tar_line" ]
-  [ "$tar_line" -lt "$pull_line" ]
-  [ "$pull_line" -lt "$up_line" ]
+  [ "$tar_line" -lt "$up_line" ]
   [ "$(env_value LANGFUSE_VERSION)" = "4.82.0" ]
+}
+
+@test "pull は自前でビルドするイメージを取りに行かない" {
+  # ops のイメージ（langfuse-ops:local）を Docker Hub から取ろうとして失敗しないことを確かめる。
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
+  [ "$status" -eq 0 ]
+  [ "$(stub_calls 'compose.* pull')" -ge 1 ]
+  [ "$(stub_calls 'compose.* pull')" -eq "$(stub_calls 'compose.* pull --ignore-buildable')" ]
+}
+
+@test "止める前の pull では、新しいバージョンのイメージを取得する" {
+  # .env を書き換える前に、上げる先の版を指定してイメージを取得することを確かめる。
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
+  [ "$status" -eq 0 ]
+  grep -q 'pull-env LANGFUSE_VERSION=4.82.0 ' "${STUB_LOG}"
+}
+
+@test "イメージの取得に失敗したら、止めずに .env も変えずに終わる" {
+  # 版の打ち間違いやネットワークの障害で、Langfuse が止まったままにならないことを確かめる。
+  export DOCKER_FAIL_PATTERN="pull"
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
+  [ "$status" -eq 1 ]
+  [ "$(stub_calls 'compose.* stop')" -eq 0 ]
+  [ "$(stub_calls 'docker run')" -eq 0 ]
+  [ "$(env_value LANGFUSE_VERSION)" = "3.227.1" ]
+}
+
+@test "新しいバージョンの起動に失敗したら、戻し方とバックアップの場所を示して失敗する" {
+  # マイグレーションが走った後かもしれないので自動では戻さず、戻すための情報を出すことを確かめる。
+  export DOCKER_FAIL_PATTERN="up -d --wait"
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"pre-upgrade/"* ]]
+  [[ "$output" == *"戻し方"* ]]
+}
+
+@test "dual モードのまま v5 へは上げない" {
+  # v5 では dual が廃止されるため、events_only へ切り替える前に上げないことを確かめる。
+  sed -i 's/^LANGFUSE_VERSION=.*/LANGFUSE_VERSION=4.99.0/' "${COMPOSE_DIR}/.env"
+  echo "LANGFUSE_MIGRATION_V4_WRITE_MODE=dual" >> "${COMPOSE_DIR}/.env"
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 5.0.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"events_only"* ]]
+  [ "$(stub_calls 'compose.* stop')" -eq 0 ]
+  [ "$(env_value LANGFUSE_VERSION)" = "4.99.0" ]
+}
+
+@test "書き込みモードが未設定でも、v5 へは上げない" {
+  # compose の既定値は dual なので、.env に書いていない場合も dual として扱うことを確かめる。
+  sed -i 's/^LANGFUSE_VERSION=.*/LANGFUSE_VERSION=4.99.0/' "${COMPOSE_DIR}/.env"
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 5.0.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"events_only"* ]]
+}
+
+@test "events_only に切り替えてあれば v5 へ上げられる" {
+  # 書き込みモードを切り替えた後は、v5 への更新を止めないことを確かめる。
+  sed -i 's/^LANGFUSE_VERSION=.*/LANGFUSE_VERSION=4.99.0/' "${COMPOSE_DIR}/.env"
+  echo "LANGFUSE_MIGRATION_V4_WRITE_MODE=events_only" >> "${COMPOSE_DIR}/.env"
+  run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 5.0.0
+  [ "$status" -eq 0 ]
+  [ "$(env_value LANGFUSE_VERSION)" = "5.0.0" ]
 }
 
 @test "アップグレード前バックアップにデータ・.env・チェックサムが残る" {
@@ -134,7 +196,7 @@ env_value() {
   run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 4.82.0
   [ "$status" -ne 0 ]
   [ "$(env_value LANGFUSE_VERSION)" = "3.227.1" ]
-  [ "$(stub_calls 'compose.* pull')" -eq 0 ]
+  [ "$(stub_calls 'compose.* up -d --wait')" -eq 0 ]
   [ "$(stub_calls 'compose.* up -d')" -eq 1 ]
 }
 

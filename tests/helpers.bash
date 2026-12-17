@@ -44,12 +44,17 @@ stub_calls() {
 #   DOCKER_PG_SERVER_VERSION_NUM : "compose exec ... psql" で server_version_num を問い合わせたときの出力（既定 170004）
 #   DOCKER_PG_IMAGE_VERSION   : "docker run ... --version" の出力（イメージに入っている PostgreSQL の版）
 #   DOCKER_FAIL_PATTERN       : 引数がこのパターンに一致したら終了コード1を返す
+# "docker ... pull" では、取得に使われる版の環境変数を "pull-env ..." として記録する。
 # "docker run" では、-v ホスト:コンテナ のマウント先を指す引数があれば、
 # 対応するホスト側のファイルを作る（tar の出力を模擬する）。
 docker_stub() {
   # shellcheck disable=SC2016 # スタブの本体はスタブ実行時に展開する
   stub docker '
 args="$*"
+if [[ "$args" == *" pull"* ]]; then
+  printf "pull-env LANGFUSE_VERSION=%s CLICKHOUSE_IMAGE=%s POSTGRES_IMAGE=%s\n" \
+    "${LANGFUSE_VERSION:-}" "${CLICKHOUSE_IMAGE:-}" "${POSTGRES_IMAGE:-}" >> "${STUB_LOG}"
+fi
 if [[ -n "${DOCKER_FAIL_PATTERN:-}" && "$args" == *${DOCKER_FAIL_PATTERN}* ]]; then
   exit 1
 fi
