@@ -260,7 +260,7 @@ Caddy などのリバースプロキシを compose に追加し、TLS をそこ�
 
 - `NEXTAUTH_URL` と `S3_PUBLIC_ENDPOINT` を https の URL にする
 - `LANGFUSE_CSP_ENFORCE_HTTPS=true` を web に渡す
-- 社内向けの証明書を使う場合は、利用者の環境（ブラウザ、Python SDK、MCP クライアント）にその証明書を信頼させる
+- 自己署名の証明書やプライベート CA の証明書を使う場合は、利用者の環境（ブラウザ、Python SDK、MCP クライアント）にその証明書を信頼させる
 
 ## ログ
 
