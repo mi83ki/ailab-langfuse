@@ -42,5 +42,5 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"異なります"* ]]
   [[ "$output" == *"LANGFUSE_VERSION"*"5.0.0"*"4.99.0"* ]]
-  [[ "$output" != *"VALKEY_IMAGE  "*"異なります"* ]]
+  [ "$(printf '%s\n' "$output" | grep -c '異なります')" -eq 1 ]
 }

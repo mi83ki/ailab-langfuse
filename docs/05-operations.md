@@ -93,18 +93,53 @@ docker compose up -d --wait
 
 ## バージョンを更新する
 
-1. Langfuse のリリースノート（<https://github.com/langfuse/langfuse/releases>）で、変更点と注意事項を読む
-2. このリポジトリで `compose/.env.example` のバージョンを上げる PR を作る。公式 compose の変更点（新しい環境変数など）も取り込む
-3. 新ホストで取り込む
+Langfuse を上げるときは、まずこのリポジトリで変更を用意して PR にし、マージしてから新ホストで実行する。
+
+### リポジトリで用意する（作業マシンで）
+
+1. 本家の compose が、前回取り込んだ版（`compose/UPSTREAM_VERSION`）からどう変わったかを調べる
 
    ```bash
-   cd /opt/langfuse && git pull
-   /opt/langfuse/scripts/upgrade.sh --to <新しいバージョン>
+   scripts/check-upstream.sh                 # 本家の最新リリースと比べる
+   scripts/check-upstream.sh --to 5.1.0      # 版を指定して比べる
    ```
 
-4. compose の内容が変わった場合は、`docker compose up -d --wait` で反映する
+   次の3つが表示される。
+   - 本家で**増えた**環境変数のうち、こちらにないもの
+   - 本家で**消えた**環境変数のうち、こちらでまだ使っているもの
+   - 本家の compose の差分
 
-PostgreSQL のマイナーバージョン（17.12 → 17.13 など）は、`upgrade.sh --postgres-image <新しいイメージ>` で上げる。
+   こちらの compose は本家を書き直したもの（Valkey、SeaweedFS、bind mount など）なので、差分をそのままマージすることはできない。
+   必要な変更だけを `compose/docker-compose.yml` と `.env.example` に反映する。
+
+   - 増えた環境変数：使う機能に関係するものだけ加える。本家で `${X:-}` の形で任意に渡しているだけのもの（AI ゲートウェイなど）は、使わなければ加えなくてよい
+   - 消えた環境変数：名前が変わったのか廃止されたのかを、リリースノートで確かめる
+   - イメージの版（ClickHouse など）や healthcheck の変更：差分を読んで判断する
+
+2. Langfuse のリリースノート（<https://github.com/langfuse/langfuse/releases>）で、上げる範囲の変更点と注意事項を読む。
+   特に「breaking」「migration」「minimum version」の記述を確かめる
+3. `compose/.env.example` の `LANGFUSE_VERSION` を上げ、`scripts/check-upstream.sh --to <新しい版> --record` で基準の版を記録する
+4. `tests/run.sh`、`tests/lint.sh`、`docker compose config --quiet` を通してから PR を作り、マージする
+
+### 新ホストで上げる
+
+```bash
+cd /opt/langfuse && git pull
+/opt/langfuse/scripts/upgrade.sh --to <新しいバージョン> --dry-run
+/opt/langfuse/scripts/upgrade.sh --to <新しいバージョン>
+/opt/langfuse/scripts/status.sh     # 「.env.example と異なります」が出ていないことを確かめる
+```
+
+- `upgrade.sh` は、新しいイメージの取得 → 停止 → アップグレード前バックアップ → `.env` の更新 → 起動 の順に進む。
+  版の打ち間違いなどでイメージを取得できなければ、止めずに終わる
+- compose の内容（環境変数など）だけが変わり、版は同じ場合は、`docker compose up -d --wait` で反映する
+- `LANGFUSE_MIGRATION_V4_WRITE_MODE=dual` のままでは、v5 以上へは上げられない（先に [events_only への切り替え](#events_only-への切り替え) を行う）
+- 新ホストで先に上げてしまった場合は、`status.sh` が `.env.example` とのずれを表示する。同じ版を `.env.example` に反映する PR を作る
+
+### Langfuse 以外を上げる
+
+ClickHouse は `upgrade.sh --clickhouse-image <新しいイメージ>`、PostgreSQL のマイナーバージョン（17.12 → 17.13 など）は
+`upgrade.sh --postgres-image <新しいイメージ>` で上げる。どちらも、`.env.example` を上げる PR を先にマージする。
 Langfuse・ClickHouse・PostgreSQL 以外（Valkey、SeaweedFS）を上げるときは、
 止めてからデータディレクトリの tar を取り、`.env` の該当するイメージを書き換えて起動する。
 

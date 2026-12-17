@@ -1,6 +1,7 @@
 # Langfuse オンプレミス本番構成（単一ホスト）
 #
-# 公式 docker-compose.yml（v4.99.0）をもとに、次の点を変えている。
+# 公式 docker-compose.yml をもとに、次の点を変えている。元にした版は UPSTREAM_VERSION に記録し、
+# 本家の変更は scripts/check-upstream.sh で調べる（docs/05-operations.md の「バージョンを更新する」）。
 #   - イメージのバージョンはすべて .env で固定する（浮動タグを使わない）
 #   - データは名前付きボリュームではなく、LANGFUSE_DATA_DIR への bind mount
 #   - Redis の代わりに Valkey、MinIO の代わりに SeaweedFS（docs/adr/0002）

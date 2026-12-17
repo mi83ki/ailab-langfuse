@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 新ホストの Langfuse の状態をまとめて表示する（読み取りのみ）。
 #   - 各コンテナの状態と health
-#   - バージョン（.env）
+#   - バージョン（.env）と、リポジトリの .env.example とのずれ
 #   - 最後の日次バックアップ成功からの経過時間と、手元にある世代
 #   - アップグレード前バックアップの一覧
 #   - データとバックアップのディスク使用率
@@ -31,6 +31,18 @@ echo "== バージョン（.env）"
 for key in LANGFUSE_VERSION CLICKHOUSE_IMAGE POSTGRES_IMAGE VALKEY_IMAGE SEAWEEDFS_IMAGE LANGFUSE_MIGRATION_V4_WRITE_MODE; do
   printf '%-34s %s\n' "${key}" "$(env_or "${key}" '(未設定)')"
 done
+# リポジトリで管理している版（.env.example）とずれていれば知らせる。
+# 移設の途中（旧ホストのイメージを digest で使っている間）や、上げた版をリポジトリへ反映し忘れたときに出る。
+example_file="${compose_dir}/.env.example"
+if [[ -f "${example_file}" ]]; then
+  for key in LANGFUSE_VERSION CLICKHOUSE_IMAGE POSTGRES_IMAGE VALKEY_IMAGE SEAWEEDFS_IMAGE; do
+    actual="$(env_or "${key}" '(未設定)')"
+    expected="$(env_get "${example_file}" "${key}" 2> /dev/null || printf '(未設定)')"
+    if [[ "${actual}" != "${expected}" ]]; then
+      printf '※ %s が .env.example と異なります: .env=%s / .env.example=%s\n' "${key}" "${actual}" "${expected}"
+    fi
+  done
+fi
 if grep -qE '^COMPOSE_FILE=.*legacy-storage' "${env_file}"; then
   echo "※ 移設期間の構成（旧 MinIO / 旧 Redis）で動いています。部品置き換えが未完了です"
 fi

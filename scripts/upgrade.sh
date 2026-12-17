@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 新ホストで Langfuse・ClickHouse・PostgreSQL のいずれか1つのバージョンを上げる。
 #
-# 手順: 事前確認 → 停止 → アップグレード前バックアップ（データディレクトリの tar と .env）
-#       → .env のバージョンを更新 → pull → 起動
-# バックアップに失敗したら .env を変えずに元のバージョンで起動し直す。
+# 手順: 事前確認 → 新しいイメージの取得（まだ止めない）→ 停止
+#       → アップグレード前バックアップ（データディレクトリの tar と .env）→ .env を更新 → 起動
+# イメージの取得に失敗したら止めずに終わる。バックアップに失敗したら .env を変えずに元のバージョンで起動し直す。
+# 新しいバージョンの起動に失敗したときは、マイグレーションが走った後かもしれないので自動では戻さず、
+# 戻し方とアップグレード前バックアップの場所を示して終わる。
 # 手順の詳細は docs/04-upgrade.md。
 set -euo pipefail
 
@@ -15,6 +17,8 @@ readonly TAR_IMAGE="${TAR_IMAGE:-docker.io/library/alpine:3.25.1}"
 readonly MIN_CLICKHOUSE_FOR_V4="25.12"
 # この版以上にすると、PostgreSQL のスキーマが v3 と互換でなくなる。
 readonly V3_INCOMPATIBLE_FROM="4.83.0"
+# この版以上では dual 書き込みモードが廃止される。
+readonly DUAL_REMOVED_FROM="5.0.0"
 
 usage() {
   cat <<'EOF'
@@ -98,6 +102,13 @@ if [[ -n "${to_version}" ]]; then
     die "ダウングレード（${current_version} -> ${to_version}）はできません。戻すときは docs/04-upgrade.md の「戻し方」に従ってください"
   fi
 
+  if ! version_lt "${to_version}" "${DUAL_REMOVED_FROM}"; then
+    write_mode="$(env_or LANGFUSE_MIGRATION_V4_WRITE_MODE dual)"
+    if [[ "${write_mode}" == "dual" ]]; then
+      die "${to_version} では dual 書き込みモードが廃止されます。先に events_only へ切り替えてください（docs/05-operations.md の「events_only への切り替え」）"
+    fi
+  fi
+
   if [[ "${current_version%%.*}" == "3" && "${to_version%%.*}" -ge 4 ]]; then
     log_info "v3 -> v4 の事前確認: 未完了のバックグラウンドマイグレーション"
     pending="$(compose exec -T postgres psql -U "${pg_user}" -d "${pg_db}" -tAc \
@@ -143,7 +154,22 @@ fi
 
 target_dir="${backup_dir}/pre-upgrade/${backup_name}"
 
-# 2. 停止してアップグレード前バックアップを取る。
+if [[ -n "${to_version}" ]]; then
+  update_key=LANGFUSE_VERSION; update_value="${to_version}"
+elif [[ -n "${postgres_image}" ]]; then
+  update_key=POSTGRES_IMAGE; update_value="${postgres_image}"
+else
+  update_key=CLICKHOUSE_IMAGE; update_value="${clickhouse_image}"
+fi
+
+# 2. 止める前に新しいイメージを取得する。.env より環境変数が優先されるので、.env はまだ変えない。
+#    ops などこのリポジトリでビルドするイメージは、レジストリにないので取りに行かない。
+log_info "新しいイメージを取得します（まだ止めません）"
+if ! run_cmd env "${update_key}=${update_value}" docker compose --project-directory "${compose_dir}" pull --ignore-buildable; then
+  die "イメージを取得できません（${update_key}=${update_value}）。版の指定とネットワークを確かめてください。Langfuse は止めていません"
+fi
+
+# 3. 停止してアップグレード前バックアップを取る。
 log_info "停止します"
 run_cmd compose stop
 
@@ -168,20 +194,19 @@ elif ! take_backup; then
   exit 1
 fi
 
-# 3. バージョンを更新して起動する。
-if [[ -n "${to_version}" ]]; then
-  log_info "LANGFUSE_VERSION: ${current_version} -> ${to_version}"
-  run_cmd env_set "${env_file}" LANGFUSE_VERSION "${to_version}"
-elif [[ -n "${postgres_image}" ]]; then
-  log_info "POSTGRES_IMAGE: $(env_or POSTGRES_IMAGE '(未設定)') -> ${postgres_image}"
-  run_cmd env_set "${env_file}" POSTGRES_IMAGE "${postgres_image}"
-else
-  log_info "CLICKHOUSE_IMAGE: $(env_or CLICKHOUSE_IMAGE '(未設定)') -> ${clickhouse_image}"
-  run_cmd env_set "${env_file}" CLICKHOUSE_IMAGE "${clickhouse_image}"
-fi
+# 4. .env を更新して起動する。
+log_info "${update_key}: $(env_or "${update_key}" '(未設定)') -> ${update_value}"
+run_cmd env_set "${env_file}" "${update_key}" "${update_value}"
 
-run_cmd compose pull
-run_cmd compose up -d --wait --wait-timeout 900
+if ! run_cmd compose up -d --wait --wait-timeout 900; then
+  log_error "新しいバージョンが healthy になりませんでした（${update_key}=${update_value}）"
+  log_error "マイグレーションが走った後かもしれないので、自動では元に戻しません。まず状態とログを確かめてください:"
+  log_error "  docker compose ps; docker compose logs --tail 200 langfuse-web langfuse-worker"
+  log_error "マイグレーションに時間がかかっているだけなら、しばらく待つと healthy になります"
+  log_error "元に戻すときは、docs/04-upgrade.md の「戻し方」に従い、次のアップグレード前バックアップを使ってください:"
+  log_error "  ${target_dir}"
+  exit 1
+fi
 
 # イメージの OS（glibc）が変わると、照合順序の版がずれて索引の並びが合わなくなることがある。
 if [[ -n "${postgres_image}" && "${DRY_RUN}" != "1" ]]; then

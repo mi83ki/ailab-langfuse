@@ -62,6 +62,11 @@ case "$url" in
 esac'
 }
 
+# 出力のうち、見出しに $1 を含む節だけを取り出す（次の空行まで）。
+section() {
+  printf '%s\n' "$output" | sed -n "/== .*$1/,/^\$/p"
+}
+
 teardown() {
   common_teardown
 }
@@ -70,17 +75,19 @@ teardown() {
   # 反映済みの変数（上書きファイルにあるものを含む）は出さず、未反映のものだけを出すことを確かめる。
   run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 1.1.0
   [ "$status" -eq 0 ]
-  [[ "$output" == *"NEW_UNUSED"* ]]
-  [[ "$output" != *"NEW_ADOPTED"* ]]
-  [[ "$output" != *"COMMON"*"COMMON"*"COMMON"* ]]
+  added="$(section '増えた環境変数')"
+  [[ "$added" == *"NEW_UNUSED"* ]]
+  [[ "$added" != *"NEW_ADOPTED"* ]]
+  [[ "$added" != *"COMMON"* ]]
 }
 
 @test "本家で消えた環境変数のうち、こちらで使っているものを表示する" {
   # 本家で名前が変わったり廃止されたりした変数を使い続けていることに気づけることを確かめる。
   run "${SCRIPT}" --compose-dir "${COMPOSE_DIR}" --to 1.1.0
   [ "$status" -eq 0 ]
-  [[ "$output" == *"OLD_USED"* ]]
-  [[ "$output" != *"OLD_UNUSED"* ]]
+  removed="$(section '消えた環境変数')"
+  [[ "$removed" == *"OLD_USED"* ]]
+  [[ "$removed" != *"OLD_UNUSED"* ]]
 }
 
 @test "本家の compose の差分を表示する" {

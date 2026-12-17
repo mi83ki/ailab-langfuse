@@ -39,6 +39,7 @@
 | ops | このリポジトリの `ops/` | 日次バックアップと監視 |
 
 公式 compose との違いは [compose/docker-compose.yml](compose/docker-compose.yml) の冒頭にまとめています。
+元にした本家の版は [compose/UPSTREAM_VERSION](compose/UPSTREAM_VERSION) に記録し、本家の更新は `scripts/check-upstream.sh` で調べます（[05](docs/05-operations.md#バージョンを更新する)）。
 
 ## 手順書
 
@@ -71,10 +72,11 @@ docker compose exec ops /opt/ops/bin/backup.sh   # 日次バックアップを�
 | `scripts/restore-volumes.sh` | 退避データを検証してデータディレクトリへ展開する |
 | `scripts/replace-components.sh` | 部品置き換え（キューの確認、オブジェクトのコピーと照合） |
 | `scripts/upgrade.sh` | 事前確認とアップグレード前バックアップをしてから、Langfuse・ClickHouse・PostgreSQL のどれかを上げる |
-| `scripts/status.sh` | 状態をまとめて表示する |
+| `scripts/status.sh` | 状態をまとめて表示する（`.env` と `.env.example` の版のずれも表示する） |
+| `scripts/check-upstream.sh` | 本家の docker-compose.yml が、前回取り込んだ版からどう変わったかを表示する |
 | `ops/bin/*.sh` | ops コンテナの中で動く日次バックアップ・監視・常駐処理 |
 
-すべて `--help` で使い方を表示し、`--dry-run` で実行内容だけを確かめられます（`status.sh` と `ops/bin` を除く）。
+すべて `--help` で使い方を表示します。データや設定を変えるスクリプトは、`--dry-run` で実行内容だけを確かめられます（`status.sh` と `check-upstream.sh` は表示するだけなので `--dry-run` はありません。`ops/bin` は ops コンテナの中で動きます）。
 
 ## 開発
 
