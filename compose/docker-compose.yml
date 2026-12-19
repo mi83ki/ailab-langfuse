@@ -83,7 +83,7 @@ services:
     healthcheck:
       # v4.55 以降のイメージには curl がないため wget を使う。
       # dual 書き込みの伝搬ジョブが止まったときも unhealthy にする（v3 ではこの引数は無視される）
-      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:3030/api/health?failIfEventPropagationStuck=true' || exit 1"]
+      test: ["CMD-SHELL", 'wget -q -O /dev/null "http://$$HOSTNAME:3030/api/health?failIfEventPropagationStuck=true" || exit 1']
       interval: 30s
       timeout: 10s
       retries: 5
@@ -109,7 +109,7 @@ services:
       # MCP サーバー（/api/public/mcp）に接続するときのホスト名・IP（NEXTAUTH_URL のホスト以外）
       LANGFUSE_MCP_ALLOWED_HOSTS: ${LANGFUSE_MCP_ALLOWED_HOSTS:-}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/public/health || exit 1"]
+      test: ["CMD-SHELL", 'wget -q -O /dev/null "http://$$HOSTNAME:3000/api/public/health" || exit 1']
       interval: 30s
       timeout: 10s
       retries: 5
