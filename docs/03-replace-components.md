@@ -12,7 +12,8 @@ Langfuse のバージョンは変えない。
 
 ## 1. 準備
 
-利用者に、数分〜数十分の停止を知らせる。
+利用者に、数分〜数十分の停止を知らせる。ほかのホスト管理者と作業が重ならないようにし、
+[02](02-restore.md) から引き続き `deploy` で操作する。個人のシェルから始める場合は `sudo -iu deploy` で切り替える。
 
 ```bash
 cd /opt/langfuse/compose
@@ -78,6 +79,7 @@ docker compose ps        # legacy-minio と legacy-redis が消え、valkey と 
 ## 後片付け
 
 [04](04-upgrade.md) の最後まで終わり、v4 で安定して動くことを確かめたら、旧部品のデータを消す。
+削除は `exit` で個人のシェルに戻ってから行う。
 
 ```bash
 sudo rm -rf /srv/langfuse/minio /srv/langfuse/redis

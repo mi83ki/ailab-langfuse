@@ -22,9 +22,14 @@
 
 ## 事前に確認すること
 
+ほかのホスト管理者に開始と完了を知らせる。各段階の更新は `deploy` で行い、
+[05 の更新前確認](05-operations.md#新ホストで上げる)で書き込み権限を確かめる。通し試験の途中で Git の版は変えない。
+`.env` を読み込んだシェルには古い版が残るため、各段階の前に `exit` で個人に戻り、`sudo -iu deploy` で入り直す。
+切り替えたら `cd /opt/langfuse/compose` を実行する。
+
 ### ディスク容量
 
-アップグレード前バックアップは、毎回データディレクトリ全体の tar を取る。
+アップグレード前バックアップは、毎回データディレクトリ全体の tar を取る。以下の容量確認は個人のシェルで行う。
 
 ```bash
 sudo du -sh /srv/langfuse/*
@@ -55,10 +60,10 @@ LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL=false   # 段階 6 で
 ## 段階 1. PostgreSQL を固定タグにする（Langfuse は v3.188.0 のまま）
 
 移設では、旧ホストと同じイメージ（digest で指定）で PostgreSQL を起動した。これを、`.env.example` と同じ固定タグへ切り替える。
-旧ホストの compose は `postgres:${POSTGRES_VERSION:-17}` なので、通常は 17 系の中での切り替えになる。
+個人のシェルで `grep -A2 '## PostgreSQL$' /data/langfuse-evac/versions.txt` を実行し、旧ホストのメジャーバージョンを確かめる。
+以下の更新は `deploy` で行う。旧ホストの compose は `postgres:${POSTGRES_VERSION:-17}` なので、通常は 17 系の中での切り替えになる。
 
 ```bash
-grep -A2 '## PostgreSQL$' /data/langfuse-evac/versions.txt     # 旧ホストのメジャーバージョンを確かめる
 /opt/langfuse/scripts/upgrade.sh --postgres-image docker.io/library/postgres:17.12-trixie --dry-run
 /opt/langfuse/scripts/upgrade.sh --postgres-image docker.io/library/postgres:17.12-trixie
 ```
@@ -115,6 +120,7 @@ docker compose logs --tail 100 clickhouse
 完了していない行は、v4 のマイグレーションで**永久に失われる**。
 
 ```bash
+set -a; . ./.env; set +a
 docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
   "SELECT name, finished_at, failed_at, failed_reason FROM background_migrations ORDER BY name"
 ```
@@ -169,8 +175,8 @@ v4 の新しい画面と API は、新しい `events` テーブルからデー�
 backfill で移し替える。公式ガイドでは、**dual 書き込みが正常に動いていることを確かめてから**有効にすることを勧めている。
 
 1. 段階 5 から数日たち、新しいトレースが SDK のバージョンに関係なく正しく表示されることを確かめる
-2. ClickHouse のデータ量の約3倍の空きがあることを確かめる（`sudo du -sh /srv/langfuse/clickhouse`、`df -h /srv`）
-3. `.env` で `LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL=true` にし、`docker compose up -d --wait` を実行する
+2. ClickHouse のデータ量の約3倍の空きがあることを確かめる（個人のシェルで `sudo du -sh /srv/langfuse/clickhouse`、`df -h /srv`）
+3. `deploy` に切り替えて `cd /opt/langfuse/compose` を実行し、`.env` で `LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL=true` にし、`docker compose up -d --wait` を実行する
 4. 画面の Background Migrations で進み具合を見る。新しいデータから順に移され、途中で止まっても再開できる
 
 作業用のテーブル（`observations_pid_tid_sorting`）は、完了すると自動で消える
@@ -188,23 +194,30 @@ backfill で移し替える。公式ガイドでは、**dual 書き込みが正�
 
 ### アップグレード前バックアップから戻す（どの段階でも使える）
 
+個人のシェルで復元する世代を選ぶ。以前の所有者が作った世代も読めるよう、ディレクトリ移動を含めて sudo で検証する。
+検証に失敗したら停止しない。以下は各コマンドの成功を確認してから次へ進む。
+
 ```bash
-cd /opt/langfuse/compose
-docker compose down
 B=/srv/langfuse-backup/pre-upgrade/<戻したい日時>_<元>_to_<先>
-(cd "$B" && sudo sha256sum -c SHA256SUMS)
+sudo sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$B"
+```
+
+同じ個人のシェルで実行する。Compose だけは `deploy` として実行し、`.env` の所有者も `deploy` に戻す。
+
+```bash
+sudo -iu deploy docker compose --project-directory /opt/langfuse/compose down
 sudo mv /srv/langfuse "/srv/langfuse.failed-$(date +%Y%m%d%H%M%S)"
 sudo install -d -m 0755 /srv/langfuse
 sudo tar -C /srv/langfuse --numeric-owner -xpf "$B/data.tar"
-sudo install -m 600 -o "$USER" "$B/.env" .env
-docker compose up -d --wait
+sudo install -m 0600 -o deploy -g deploy "$B/.env" /opt/langfuse/compose/.env
+sudo -iu deploy docker compose --project-directory /opt/langfuse/compose up -d --wait
 ```
 
 バックアップを取った後に届いたデータは失われる。動作を確かめたら、`/srv/langfuse.failed-*` を消す。
 
 ### v4.82.0 以下から、ClickHouse のスキーマを巻き戻す（バックアップを使わない）
 
-dual で動かしていて、まだ v4.82.0 以下なら、公式ガイドの手順で ClickHouse のスキーマを v3 の版（37）に
+`deploy` で `cd /opt/langfuse/compose` してから行う。dual で動かしていて、まだ v4.82.0 以下なら、公式ガイドの手順で ClickHouse のスキーマを v3 の版（37）に
 巻き戻してから v3.227.1 に戻せる。v3 のイメージに替えるだけでは `no migration found for version 46` で起動しない。
 
 ```bash

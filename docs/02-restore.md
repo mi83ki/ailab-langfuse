@@ -11,33 +11,98 @@
 ## 1. Docker Engine を入れる
 
 Ubuntu 26.04 には公式の手順（<https://docs.docker.com/engine/install/ubuntu/>）で
-Docker Engine と Compose プラグインを入れる。管理するユーザーを `docker` グループに入れておく。
+Docker Engine と Compose プラグインを入れる。以下は退避ホストと新ホストでそれぞれ行う。
+ホスト管理者は個人で SSH ログインし、ホストの設定とデータの展開に自分の sudo 権限を使う。
+
+## 2. デプロイユーザーと配置先を準備する
+
+### ホストごとに一度だけ行う設定（個人で実行）
+
+`getent passwd deploy` と `getent group deploy` で既存のアカウントとグループを確認する。
+両方とも存在しない場合だけ、パスワードを設定せずに作成する。
 
 ```bash
-docker --version
+sudo useradd --create-home --user-group --shell /bin/bash deploy
+```
+
+既存の場合は、同じ管理者が共用するアカウントで、ホームが `/home/deploy`、シェルが `/bin/bash`、
+主グループが `deploy` であることを確認する。片方だけ存在する場合や別用途の場合は、勝手に変更せず管理者間で調整する。
+`deploy` に sudo 権限や SSH 鍵を追加しない。Docker の操作は root 相当の権限を伴う（[ADR 0005](adr/0005-shared-deploy-user.md)）。
+
+```bash
+sudo usermod -aG docker deploy
+id deploy
+```
+
+### 新規配置（個人で実行）
+
+データ用のディスクが別にある場合は先に `/srv` にマウントする。既存の配置がある場合は次の「既存環境の移行」に進む。
+
+```bash
+sudo install -d -m 0755 -o deploy -g deploy /opt/langfuse
+sudo install -d -m 0755 -o root -g root /srv/langfuse
+sudo install -d -m 0750 -o deploy -g 101 /srv/langfuse-backup
+sudo install -d -m 0700 -o deploy -g deploy /srv/langfuse-backup/pre-upgrade
+```
+
+バックアップの親は ClickHouse が通れるように GID 101 とする。日次バックアップは ops が管理する。
+新規配置は「GitHub から取得する」に進む。
+
+### 既存環境の移行（個人で実行、該当する場合のみ）
+
+ほかの管理者に連絡して更新・バックアップ作業がないことを確認する。以下は既定のパスの例。
+実際のバックアップ先が異なる場合は読み替える。元の所有者・権限と未コミットの変更を記録し、設定を安全な場所に退避する。
+作業ツリーに別のマウントや個人の認証情報が含まれないことを確認する。旧所有者でリモート URL を整える。
+
+```bash
+git -C /opt/langfuse status --short
+git -C /opt/langfuse remote set-url origin https://github.com/mi83ki/ailab-langfuse.git
+```
+
+旧所有者の作業が済んだらホスト管理者が以下を実行する。再帰的な変更はリポジトリだけに限定する。
+
+```bash
+sudo chown -R deploy:deploy /opt/langfuse
+sudo chmod 600 /opt/langfuse/compose/.env
+sudo install -d -m 0750 -o deploy -g 101 /srv/langfuse-backup
+sudo install -d -m 0700 -o deploy -g deploy /srv/langfuse-backup/pre-upgrade
+```
+
+データ、日次バックアップ、取得済みの各世代の所有権は変更しない。次節の切り替え後、clone と手順 3 の設定作成は省き、
+[05 の更新前確認](05-operations.md#新ホストで上げる)と `/opt/langfuse/scripts/status.sh` を行う。
+稼働中なら退避データの展開も不要。確認に失敗したら更新を止め、記録した所有者と権限に戻す。
+
+### GitHub から取得する
+
+個人のシェルから切り替える。Docker に接続できることを確認する。
+
+```bash
+sudo -iu deploy
+```
+
+```bash
+id
+docker version
 docker compose version
 ```
 
-## 2. リポジトリを取得し、置き場所を作る
+新規配置では `deploy` で次を実行する。以後も GitHub の Username には作業者自身のユーザー名、
+Password にはこのプライベートリポジトリを読み取れる個人 PAT を入力する。
+[資格情報ヘルパー](https://git-scm.com/docs/gitcredentials)はコマンドごとに無効化する。
+PAT は URL、コマンド、設定ファイル、`.env` に書かない。共用 PAT は使わない。
 
 ```bash
-sudo git clone https://github.com/mi83ki/ailab-langfuse.git /opt/langfuse
-sudo chown -R "$USER": /opt/langfuse
-
-sudo install -d -m 0755 /srv/langfuse
-# 所有者は管理ユーザー（upgrade.sh がアップグレード前バックアップを作る）、
-# グループは ClickHouse（101。日次バックアップを書き込み、RESTORE で読む）
-sudo install -d -m 0750 -o "$USER" -g 101 /srv/langfuse-backup
+git -c credential.helper= clone https://github.com/mi83ki/ailab-langfuse.git /opt/langfuse
 ```
-
-データ用のディスクが別にある場合は、そのディスクを `/srv` にマウントしてから作る。
 
 ## 3. `.env` を作る
 
+新規配置で `.env` がまだない場合だけ、次を `deploy` で実行する。
+退避データの参照には別の個人のシェルを使い、読み取り権限を広げない。
+
 ```bash
 cd /opt/langfuse/compose
-cp .env.example .env
-chmod 600 .env
+install -m 0600 .env.example .env
 ```
 
 退避データの `config/.env`（旧ホストの設定）と `versions.txt` を見ながら、次の表のとおりに値を移す。
@@ -80,6 +145,8 @@ PostgreSQL は、メジャーバージョンが違うイメージでは古いデ
 
 ## 4. 退避データを展開する
 
+`exit` で個人のシェルに戻り、以下を実行する。
+
 ```bash
 sudo /opt/langfuse/scripts/restore-volumes.sh --from /data/langfuse-evac --dry-run
 sudo /opt/langfuse/scripts/restore-volumes.sh --from /data/langfuse-evac
@@ -89,6 +156,8 @@ sudo /opt/langfuse/scripts/restore-volumes.sh --from /data/langfuse-evac
 （所有者は旧ホストのまま保たれる）。
 
 ## 5. 起動する
+
+個人のシェルから再び `sudo -iu deploy` で切り替え、以降は `deploy` で実行する。
 
 ```bash
 cd /opt/langfuse/compose
@@ -124,7 +193,8 @@ docker compose run --rm --no-deps ops rclone size legacy:${S3_BUCKET}
 
 ## 通し試験
 
-退避ホストでのリストア試験に合格したら、同じ退避ホストで続けて [03](03-replace-components.md) と
+退避ホストでのリストア試験に合格したら、個人のシェルに戻り、別のホスト管理者も [05 の取得確認](05-operations.md#ホスト管理者の交代と作業の開始)ができることを確かめる。
+同じ退避ホストで続けて [03](03-replace-components.md) と
 [04](04-upgrade.md) を最後まで実行する。容量が足りなければ、リストア試験だけで終える。
 
 通し試験に合格した後の流れは次のとおり。

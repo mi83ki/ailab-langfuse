@@ -38,8 +38,8 @@ docker system df -v | sed -n '/VOLUME NAME/,/^$/p'
 ## 2. このリポジトリを旧ホストに取得する
 
 ```bash
-# WSL の Ubuntu で実行する
-git clone https://github.com/mi83ki/ailab-langfuse.git ~/ailab-langfuse
+# WSL の Ubuntu で個人ユーザーのまま実行する。Username に自分の GitHub ユーザー名、Password に個人 PAT を入力する。
+git -c credential.helper= clone https://github.com/mi83ki/ailab-langfuse.git ~/ailab-langfuse
 ```
 
 ## 3. 退避データを作って送る

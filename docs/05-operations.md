@@ -2,14 +2,31 @@
 
 新ホスト（`/opt/langfuse`、データは `/srv/langfuse`、バックアップは `/srv/langfuse-backup`）での日常運用の手順。
 
+## ホスト管理者の交代と作業の開始
+
+ホスト管理者は個人で SSH ログインし、`sudo -iu deploy` で切り替える。以下のホスト上の操作は特記がなければ
+`deploy` で行い、終わったら `exit` で個人に戻る。更新・復元は開始と完了を連絡し、同時に実行しない。
+
+- 追加時は個人の SSH・sudo 権限と GitHub のリポジトリ読み取り権限を確認する。本人の PAT で下記の取得確認を行う。
+- 離任時は個人のホスト・GitHub へのアクセスを担当範囲に応じて解除し、残ったセッションも確認する。共用の `deploy` は削除しない。
+- Langfuse 画面の組織メンバーの招待・削除は別に行う。
+
+取得確認は `deploy` で実行する。最初に clone した人と違っても、作業者自身の GitHub ユーザー名と
+個人 PAT を入力する。[初期設定](02-restore.md)と同様、PAT はプロンプトだけに入力する。
+
+```bash
+git -C /opt/langfuse -c credential.helper= ls-remote --exit-code origin HEAD
+```
+
 ## 状態を見る
 
 ```bash
-/opt/langfuse/scripts/status.sh          # バックアップの記録を読むため、必要なら sudo で実行する
+/opt/langfuse/scripts/status.sh
 ```
 
 コンテナの状態、バージョン、最後の日次バックアップ、アップグレード前バックアップ、ディスク使用率、
-直近の監視結果をまとめて表示する。
+直近の監視結果をまとめて表示する。日次バックアップの記録が読めない場合は、個人のシェルで
+`sudo cat /srv/langfuse-backup/last-success` を確認する。
 
 ## 日次バックアップ
 
@@ -40,28 +57,35 @@ docker compose exec ops /opt/ops/bin/backup.sh
 
 日次バックアップは新ホストの中にしかないので、ディスクが故障すると失われる。
 退避ホストなどの別のマシンが使えるときは、最新のものを手動でコピーしておく。
+この転送は個人のシェルで実行する。
 
 ```bash
-latest=$(sudo ls /srv/langfuse-backup/daily | sort | tail -1)
+latest=$(sudo ls /srv/langfuse-backup/daily | grep -E '^[0-9]{8}T[0-9]{6}Z$' | sort | tail -1)
+# latest が空なら中止する
 sudo tar -C /srv/langfuse-backup/daily -cf - "$latest" | ssh <ユーザー>@<別のマシン> "cat > langfuse-$latest.tar"
 ```
 
 ### 日次バックアップから戻す
 
-Langfuse を止めてから、PostgreSQL、ClickHouse、S3 の順に戻す。
+`deploy` で作業する。日次バックアップは ops コンテナにマウントされた `/backups` から読む。
+権限を変更する必要はない。チェックサムを確認し、失敗したら停止せずに原因を調べる。
 
 ```bash
 cd /opt/langfuse/compose
 set -a; . ./.env; set +a
 TS=<戻したい日時>                         # 例: 20261220T030000Z
-B=/srv/langfuse-backup/daily/$TS
-(cd "$B" && sudo sha256sum -c SHA256SUMS)
+B=/backups/daily/$TS
+docker compose run --rm --no-deps ops sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$B"
+```
 
+確認が済んだら同じシェルで Langfuse を止め、PostgreSQL、ClickHouse、S3 の順に戻す。各段階で失敗したら中断する。
+
+```bash
 docker compose stop langfuse-web langfuse-worker ops
 
 # PostgreSQL
-sudo cat "$B/postgres.dump" | docker compose exec -T postgres \
-  pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+docker compose run --rm --no-deps ops pg_restore --clean --if-exists --no-owner \
+  -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$B/postgres.dump"
 
 # ClickHouse（default データベースを空にしてから戻す）
 CH="docker compose exec -T clickhouse clickhouse-client --user $CLICKHOUSE_USER --password $CLICKHOUSE_PASSWORD --database system"
@@ -123,8 +147,28 @@ Langfuse を上げるときは、まずこのリポジトリで変更を用意�
 
 ### 新ホストで上げる
 
+新しい `deploy` のシェルで、まず更新前確認を行う。以下は既定のバックアップ先の例。
+`upgrade.sh` は停止後に保存先を作るため、dry-run だけでは権限不足を検出できない。
+
 ```bash
-cd /opt/langfuse && git pull
+cd /opt/langfuse
+git status --short
+stat -c '%U:%G %a %n' compose/.env
+test -w compose && test -r compose/.env && test -w compose/.env &&
+  test -x /srv/langfuse-backup/pre-upgrade && test -w /srv/langfuse-backup/pre-upgrade && echo OK
+```
+
+未反映の変更がある、`.env` が `deploy:deploy 600` 以外、または `OK` が出ない場合は中断する。
+以下の取得時は Username に作業者の GitHub ユーザー名、Password に本人の PAT を入力する。
+取得失敗や履歴の分岐があれば更新せずに調査する。
+
+```bash
+git -c credential.helper= pull --ff-only
+```
+
+取得した版と dry-run の内容を確かめてから本実行する。
+
+```bash
 /opt/langfuse/scripts/upgrade.sh --to <新しいバージョン> --dry-run
 /opt/langfuse/scripts/upgrade.sh --to <新しいバージョン>
 /opt/langfuse/scripts/status.sh     # 「.env.example と異なります」が出ていないことを確かめる
@@ -147,10 +191,10 @@ Langfuse・ClickHouse・PostgreSQL 以外（Valkey、SeaweedFS）を上げると
 cd /opt/langfuse/compose
 docker compose stop
 D=/srv/langfuse-backup/pre-upgrade/$(date -u +%Y%m%dT%H%M%SZ)_manual
-sudo install -d -m 0700 "$D"
+install -d -m 0700 "$D"
 docker run --rm -v /srv/langfuse:/data:ro -v "$D":/backup docker.io/library/alpine:3.25.1 \
   tar -C /data --numeric-owner -cf /backup/data.tar .
-sudo install -m 600 .env "$D/.env"
+install -m 600 .env "$D/.env"
 # .env の VALKEY_IMAGE などを書き換える
 docker compose pull && docker compose up -d --wait
 ```
